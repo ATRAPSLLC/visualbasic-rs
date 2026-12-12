@@ -32,7 +32,7 @@ use visualbasic::{
         decoder::Instruction,
         operand::Operand,
         semantics::OpcodeSemantics,
-        stackeffect::PrSource,
+        stackeffect::{Pop, PrSource},
         stacksim::{Cut, InstructionStack, ProcedureStack},
     },
     project::MethodEntry,
@@ -180,10 +180,14 @@ impl Report {
 type Perturb =
     dyn Fn(&str, &Instruction, Option<CallSignature<'static>>) -> Option<CallSignature<'static>>;
 
-/// Simulates every procedure of every fixture; `perturb` may replace the
-/// signature of a call (the control).
-fn simulate_all(perturb: &Perturb) -> Report {
-    let mut report = Report::default();
+/// The resolver of one procedure: a call's signature from the instruction
+/// and where the path last loaded Pr.
+type Resolve<'a> = dyn Fn(&Instruction, Option<&PrSource>) -> Option<CallSignature<'static>> + 'a;
+
+/// Visits every P-Code procedure of every fixture with its label, its
+/// instructions, its P-Code and the resolver through its frame slots'
+/// interfaces, which a first simulation infers.
+fn each_procedure(mut visit: impl FnMut(&str, &[Instruction], &[u8], &Resolve<'_>)) {
     for name in &projects() {
         let bytes: &'static [u8] = Box::leak(fs::read(fixture(name)).unwrap().into_boxed_slice());
         let project: &'static VbProject<'static> =
@@ -203,25 +207,34 @@ fn simulate_all(perturb: &Perturb) -> Report {
                     .unwrap()
                     .collect::<Result<_, _>>()
                     .unwrap();
-                // The frame slots' interfaces from a first simulation, then
-                // the simulation that resolves through them.
                 let first =
                     ProcedureStack::simulate(&instructions, method.pcode_bytes(), &|insn, pr| {
                         resolver.resolve_with_pr(object_index, insn, pr)
                     });
                 let slots = SlotInterfaces::infer(&resolver, object_index, &instructions, &first);
-                let resolve = |insn: &Instruction, pr: Option<&PrSource>| {
-                    perturb(
-                        &label,
-                        insn,
-                        resolver.resolve_with_slots(object_index, insn, pr, &slots),
-                    )
-                };
-                let stack = ProcedureStack::simulate(&instructions, method.pcode_bytes(), &resolve);
-                report.check(&label, &instructions, &stack);
+                visit(
+                    &label,
+                    &instructions,
+                    method.pcode_bytes(),
+                    &|insn: &Instruction, pr: Option<&PrSource>| {
+                        resolver.resolve_with_slots(object_index, insn, pr, &slots)
+                    },
+                );
             }
         }
     }
+}
+
+/// Simulates every procedure of every fixture; `perturb` may replace the
+/// signature of a call (the control).
+fn simulate_all(perturb: &Perturb) -> Report {
+    let mut report = Report::default();
+    each_procedure(|label, instructions, code, resolve| {
+        let stack = ProcedureStack::simulate(instructions, code, &|insn, pr| {
+            perturb(label, insn, resolve(insn, pr))
+        });
+        report.check(label, instructions, &stack);
+    });
     report
 }
 
@@ -259,6 +272,58 @@ fn a_wrong_arity_breaks_the_balance() {
         "{}",
         report.summary()
     );
+}
+
+/// **A count nobody states is settled as the callee's signature states
+/// it.** Every call whose signature the resolver finds is simulated again
+/// with that signature hidden, one call at a time, as a host without the
+/// callee's type library sees it: where the procedure settles the count
+/// ([`ProcedureStack::inferred_arities`]), the call pops the values its
+/// signature pops. In a procedure whose other calls the resolver all knows,
+/// every hidden count settles.
+#[test]
+fn a_hidden_signature_is_settled_as_stated() {
+    let (mut calls, mut settled) = (0_usize, 0_usize);
+    let mut wrong = Vec::new();
+    each_procedure(|label, instructions, code, resolve| {
+        let known = ProcedureStack::simulate(instructions, code, resolve);
+        // A procedure with a count of its own nobody states is left out:
+        // two unknown counts on one path can balance in two ways.
+        if !known.is_complete() || !known.inferred_arities.is_empty() {
+            return;
+        }
+        for (index, insn) in instructions.iter().enumerate() {
+            let InstructionStack::Reached { effect, .. } = &known.instructions[index] else {
+                continue;
+            };
+            if !insn.stack_effect(None).popped.contains(&Pop::Unknown) {
+                continue;
+            }
+            calls += 1;
+            let hidden = ProcedureStack::simulate(instructions, code, &|other, pr| {
+                (other.offset != insn.offset)
+                    .then(|| resolve(other, pr))
+                    .flatten()
+            });
+            if !hidden.inferred_arities.contains(&index) {
+                continue;
+            }
+            settled += 1;
+            match &hidden.instructions[index] {
+                InstructionStack::Reached {
+                    effect: inferred, ..
+                } if inferred.popped == effect.popped => {}
+                other => wrong.push(format!(
+                    "{label} {:04x} {}: {:?} settled as {other:?}",
+                    insn.offset, insn.info.mnemonic, effect.popped
+                )),
+            }
+        }
+    });
+    println!("{settled} of {calls} hidden counts settled");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(calls > 100, "{calls} calls");
+    assert_eq!(settled, calls, "{settled} of {calls} settled");
 }
 
 /// **The coverage census**: how many times each opcode occurs across the

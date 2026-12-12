@@ -6,6 +6,56 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+A call on an interface whose type library the host does not hold pops a
+number of slots only its signature states, and the stack simulation used to
+stop at it. It now settles that count from the rest of the procedure,
+wherever only one count lets the procedure balance.
+
+### Added
+
+- **A count nobody states is settled by the procedure.** A `VCall*` on an
+  interface whose type library the host does not hold pops a number of
+  slots only its signature states, and its path used to stop there.
+  `ProcedureStack::simulate` now tries each count the stack allows, the
+  first cut first. It settles a count where only that one lets the rest of
+  the procedure balance: every pop finds a value of its width, paths that
+  meet agree, and statements start and exits leave with no value on the
+  stack. The calls of one interface member share one count.
+  `ProcedureStack::inferred_arities` lists the instructions settled this
+  way, and a path stays cut at the first count two choices balance. Hiding
+  each of the 232 call signatures the resolver finds in the fixtures'
+  otherwise resolved procedures settles every one as its signature states.
+  On the fixtures, with no type library beyond the executables, the paths
+  cut at unknown counts fall from 56 to 25, and `vtable`'s `IRaw` calls
+  settle as `Raw.odl` declares them (`Put` 4 slots, `Combine` 5) up to
+  `GetVariant`, whose count the stack leaves open there.
+
+- **`InterfaceCatalog::name`**: the name of an interface by its IID, which
+  names the type of a value a member declares as it. It defaults to `None`;
+  `RuntimeInterfaces` names the control-array object (`ControlArray`).
+
+- **`StackState::statement_slots` and `StackValue::slots`**: the
+  evaluation-stack slots the current statement's values, or one value,
+  fill.
+
+- **`Guid` is `Hash`.**
+
+### Changed
+
+- **`CallResolver::with_interfaces` takes a `Box`** (breaking). It takes a
+  `Box<dyn InterfaceCatalog + Send + Sync + 'p>` in place of an `Arc<dyn
+  InterfaceCatalog + Send + Sync>`: a catalog may borrow what its host
+  answers from (a host's API catalog) for as long as the project.
+
+- **`ProcedureStack` gains `inferred_arities`** (breaking for struct
+  literals).
+
+- Dev-dependency `proptest` 1.11.0 -> 1.12.0, and refreshed transitive
+  dependencies (`cargo update`, held to Rust 1.88 compatible versions). The
+  other direct dependencies were already current.
+
 ## [0.6.0] - 2026-11-08
 
 A form's record stream had three misreads: a hosted control's record was
@@ -769,7 +819,8 @@ Affects `vbobject.rs`, `pcodemethod.rs`, `methodlink.rs`,
 
 Initial public release.
 
-[Unreleased]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.3.2...v0.4.0
