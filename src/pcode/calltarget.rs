@@ -91,7 +91,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
-    sync::Arc,
 };
 
 use crate::{
@@ -778,7 +777,7 @@ pub struct CallResolver<'a, 'p> {
     /// `(object, method)` by the VA of the method's ProcDscInfo.
     by_proc_dsc: HashMap<u32, (u16, u16)>,
     /// The descriptions of external interfaces, if supplied.
-    interfaces: Option<Arc<dyn InterfaceCatalog + Send + Sync>>,
+    interfaces: Option<Box<dyn InterfaceCatalog + Send + Sync + 'p>>,
     /// The default interfaces of the classes the project hosts as controls
     /// ([`VbProject::components`]): an object of one, reached through its
     /// control getter, is the control's extender.
@@ -881,6 +880,13 @@ pub trait InterfaceCatalog {
     /// it is unless the catalog overrides this.
     fn dispatched(&self, _iid: &Guid, _dispid: i32) -> Vec<InterfaceMember> {
         Vec::new()
+    }
+
+    /// Returns the name of interface `iid` (`_Collection`, `TextBox`), which
+    /// names the type of a value a member declares as it, or `None` when the
+    /// interface is unknown, which it is unless the catalog overrides this.
+    fn name(&self, _iid: &Guid) -> Option<String> {
+        None
     }
 }
 
@@ -990,6 +996,10 @@ impl InterfaceCatalog for RuntimeInterfaces {
             returns_interface: None,
         }]
     }
+
+    fn name(&self, iid: &Guid) -> Option<String> {
+        (iid.bytes == [0; 16]).then(|| Self::CONTROL_ARRAY.to_string())
+    }
 }
 
 impl<'a, 'p: 'a> CallResolver<'a, 'p> {
@@ -1036,9 +1046,13 @@ impl<'a, 'p: 'a> CallResolver<'a, 'p> {
     /// Supplies the descriptions of external interfaces: a call that reaches
     /// one ([`Callee::External`]) then resolves to [`Callee::Interface`]
     /// with the member's argument widths. [`RuntimeInterfaces`] is
-    /// consulted first.
+    /// consulted first. The catalog may borrow what the host answers from,
+    /// for as long as the project.
     #[must_use]
-    pub fn with_interfaces(mut self, catalog: Arc<dyn InterfaceCatalog + Send + Sync>) -> Self {
+    pub fn with_interfaces(
+        mut self,
+        catalog: Box<dyn InterfaceCatalog + Send + Sync + 'p>,
+    ) -> Self {
         self.interfaces = Some(catalog);
         self
     }

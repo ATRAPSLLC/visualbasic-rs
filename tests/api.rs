@@ -12,7 +12,7 @@
 
 mod common;
 
-use std::{collections::BTreeMap, fs, sync::Arc};
+use std::{collections::BTreeMap, fs};
 
 use visualbasic::{
     VbProject,
@@ -998,7 +998,7 @@ fn resolves_through_an_interface_catalog() {
     }
     let resolver = CallResolver::new(forms)
         .unwrap()
-        .with_interfaces(Arc::new(One(iid, offset)));
+        .with_interfaces(Box::new(One(iid, offset)));
     let mut resolved = 0;
     for (code, _) in pcode_methods(forms, board) {
         for insn in &code {
@@ -1290,7 +1290,7 @@ fn slots_take_the_interface_a_call_returns() {
     let iraw: Guid = "{5D1E7A10-6C2B-4E1A-9B7F-3A2C1D0E0F02}".parse().unwrap();
     let typed = CallResolver::new(vtable)
         .unwrap()
-        .with_interfaces(Arc::new(Raw {
+        .with_interfaces(Box::new(Raw {
             iid: iraw,
             typed: true,
         }));
@@ -1300,7 +1300,7 @@ fn slots_take_the_interface_a_call_returns() {
     // untyped and the call on it unresolved.
     let untyped = CallResolver::new(vtable)
         .unwrap()
-        .with_interfaces(Arc::new(Raw {
+        .with_interfaces(Box::new(Raw {
             iid: iraw,
             typed: false,
         }));
@@ -1563,7 +1563,7 @@ fn late_calls_reach_a_hosted_controls_extender() {
 
     let resolver = CallResolver::new(project)
         .unwrap()
-        .with_interfaces(Arc::new(Extender));
+        .with_interfaces(Box::new(Extender));
     let named = |method: &str| -> Vec<String> {
         late_targets(
             project,
@@ -1701,7 +1701,7 @@ fn late_calls_reach_an_activex_controls_class() {
 
     let resolver = CallResolver::new(project)
         .unwrap()
-        .with_interfaces(Arc::new(Any));
+        .with_interfaces(Box::new(Any));
     let interfaces = |method: &str| -> Vec<String> {
         late_targets(
             project,
@@ -1782,7 +1782,7 @@ fn every_call_by_dispid_reaches_a_member() {
         let project = project(&name);
         let resolver = CallResolver::new(project)
             .unwrap()
-            .with_interfaces(Arc::new(Every));
+            .with_interfaces(Box::new(Every));
         for (object, entry) in project.objects().unwrap().enumerate() {
             let object = u16::try_from(object).unwrap();
             let Ok(entry) = entry else {
@@ -1804,4 +1804,18 @@ fn every_call_by_dispid_reaches_a_member() {
     }
     assert!(unresolved.is_empty(), "{unresolved:#?}");
     assert!(resolved >= 60, "{resolved}");
+}
+
+/// **The runtime's own interfaces are named.** The control-array object, the
+/// all-zero IID, is `ControlArray`; an interface the crate does not describe
+/// has no name of its catalog's, which a host's catalog supplies.
+#[test]
+fn the_runtime_names_its_control_array_interface() {
+    let control_array = Guid { bytes: [0; 16] };
+    assert_eq!(
+        RuntimeInterfaces.name(&control_array),
+        Some(RuntimeInterfaces::CONTROL_ARRAY.to_string())
+    );
+    let other = Guid { bytes: [1; 16] };
+    assert_eq!(RuntimeInterfaces.name(&other), None);
 }

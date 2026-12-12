@@ -17,6 +17,15 @@
 //!   its (unknown) callee could give, or a pop that found no value of its
 //!   width.
 //!
+//! A count nobody states ([`Pop::Unknown`]: a `VCall*` on an interface whose
+//! type library the host does not hold) is settled by the rest of the
+//! procedure where only one count balances it: every other count leaves a
+//! pop without a value of its width, two paths meeting with other values, a
+//! statement starting or an exit leaving values on the stack
+//! ([`ProcedureStack::inferred_arities`]). The calls of one member of an
+//! interface share its count. Where two counts balance, or nothing after the
+//! call tells them apart, the path stays cut.
+//!
 //! A `GoSub` pushes its return position, on the path into its body only;
 //! the body's `Return` pops it, and the instruction after the `GoSub` is
 //! reached with the stacks as the `GoSub` found them. A `GoSub` body shared
@@ -31,11 +40,14 @@
 
 use std::collections::HashMap;
 
-use crate::pcode::{
-    calltarget::{CallSignature, Callee},
-    decoder::Instruction,
-    semantics::OpcodeSemantics,
-    stackeffect::{Pop, PrSource, Push, StackEffect},
+use crate::{
+    pcode::{
+        calltarget::{CallSignature, Callee},
+        decoder::Instruction,
+        semantics::OpcodeSemantics,
+        stackeffect::{Pop, PrSource, Push, StackEffect},
+    },
+    vb::control::Guid,
 };
 
 /// A value on one of the two stacks.
@@ -48,6 +60,18 @@ pub enum StackValue {
     /// The return position a `GoSub` pushed on the evaluation stack (one
     /// slot).
     GoSubReturn,
+}
+
+impl StackValue {
+    /// Returns the evaluation-stack slots the value fills: none for an x87
+    /// value, one for a `GoSub` return position.
+    pub fn slots(&self) -> u32 {
+        match self {
+            Self::Eval(width) => u32::from(*width),
+            Self::X87 => 0,
+            Self::GoSubReturn => 1,
+        }
+    }
 }
 
 /// The two stacks at one point of a procedure.
@@ -63,13 +87,7 @@ pub struct StackState {
 impl StackState {
     /// Returns the evaluation stack's depth in slots.
     pub fn eval_slots(&self) -> u32 {
-        self.eval
-            .iter()
-            .map(|value| match value {
-                StackValue::Eval(width) => u32::from(*width),
-                _ => 1,
-            })
-            .sum()
+        self.eval.iter().map(StackValue::slots).sum()
     }
 
     /// Returns the number of `GoSub` return positions on the stack: how many
@@ -79,6 +97,12 @@ impl StackState {
             .iter()
             .filter(|&&value| value == StackValue::GoSubReturn)
             .count()
+    }
+
+    /// Returns the slots the values above the innermost `GoSub` return
+    /// position fill ([`Self::statement_values`]).
+    pub fn statement_slots(&self) -> u32 {
+        self.statement_values().iter().map(StackValue::slots).sum()
     }
 
     /// Returns the values above the innermost `GoSub` return position: the
@@ -195,6 +219,33 @@ pub struct MergeConflict {
     pub other: StackState,
 }
 
+/// The most simulations of one procedure that settling its unknown counts
+/// runs ([`ProcedureStack::inferred_arities`]). Past it no count is ruled
+/// out, so the cuts not yet settled stay.
+const SETTLE_WALKS: usize = 1024;
+
+/// What one count nobody states belongs to: every call of one member of an
+/// interface the host holds no type library for pops the same arguments,
+/// so its calls share one count; any other instruction has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Arity {
+    /// The member at this byte offset of the vtable of the interface with
+    /// this IID.
+    Member(Guid, u16),
+    /// The instruction at this index.
+    At(usize),
+}
+
+impl Arity {
+    /// The count the instruction at `index`, calling `callee`, stands for.
+    fn of(index: usize, callee: Option<&Callee>) -> Self {
+        match callee {
+            Some(&Callee::External { iid, vtable_offset }) => Self::Member(iid, vtable_offset),
+            _ => Self::At(index),
+        }
+    }
+}
+
 /// The stacks of one procedure, per instruction.
 #[derive(Debug, Clone)]
 pub struct ProcedureStack {
@@ -216,6 +267,14 @@ pub struct ProcedureStack {
     /// code therefore reads the same however deep it was entered, and its
     /// record in [`instructions`](Self::instructions) is the first depth's.
     pub shared_gosub_code: Vec<usize>,
+    /// The instructions whose count of popped slots nobody stated
+    /// ([`Pop::Unknown`]) and the procedure settled, by index: the one count
+    /// under which every pop finds a value of its width, paths meeting
+    /// bring the same values, and statements start and exits leave with no
+    /// value on the stack. The calls of one member of an interface whose
+    /// type library the host does not hold settle together, at one count.
+    /// Their effects pop that many slots as a [`Pop::Slots`] run does.
+    pub inferred_arities: Vec<usize>,
 }
 
 impl ProcedureStack {
@@ -231,11 +290,141 @@ impl ProcedureStack {
     /// handler, with empty stacks. A shared `GoSub` body is simulated once
     /// per `GoSub` depth; where an instruction is reached more than once at
     /// one depth, the first path's state is kept.
+    ///
+    /// A path cut at a count nobody states is simulated again with each
+    /// count its stack allows, the first cut first: a count is settled
+    /// ([`Self::inferred_arities`]) where it is the only one with which some
+    /// counts for the cuts after it balance the procedure, and the path
+    /// stays cut at the first count that is not.
     pub fn simulate<'s>(
         instructions: &[Instruction],
         code: &[u8],
         resolve: &dyn Fn(&Instruction, Option<&PrSource>) -> Option<CallSignature<'s>>,
     ) -> Self {
+        let first = Self::walk(instructions, code, resolve, &HashMap::new());
+        let mut walks = 0_usize;
+        let mut settled: HashMap<Arity, u16> = HashMap::new();
+        let mut walk = first;
+        loop {
+            let Some((arity, depth)) = walk.open_count() else {
+                return walk;
+            };
+            // A settled count is a `Pop::Slots` run, at most `u16::MAX`
+            // slots; a deeper statement stays cut.
+            let Ok(depth) = u16::try_from(depth) else {
+                return walk;
+            };
+            // The counts with a way to balance the rest of the procedure. A
+            // count whose search runs out of walks may have one.
+            let mut viable = (0..=depth).filter(|&slots| {
+                let mut next = settled.clone();
+                next.insert(arity, slots);
+                Self::balances_somehow(instructions, code, resolve, next, &mut walks)
+            });
+            let (Some(slots), None) = (viable.next(), viable.next()) else {
+                return walk;
+            };
+            settled.insert(arity, slots);
+            walk = Self::walk(instructions, code, resolve, &settled);
+        }
+    }
+
+    /// The first instruction a path is cut at for a count nobody states:
+    /// what its count belongs to, and the slots the statement's values fill
+    /// there, the most it can pop.
+    fn open_count(&self) -> Option<(Arity, u32)> {
+        self.instructions
+            .iter()
+            .enumerate()
+            .find_map(|(index, record)| match record {
+                InstructionStack::Cut {
+                    entry,
+                    reason: Cut::UnknownCallee(callee),
+                    ..
+                } => Some((Arity::of(index, callee.as_ref()), entry.statement_slots())),
+                _ => None,
+            })
+    }
+
+    /// Whether some counts for the cuts `settled` leaves open balance the
+    /// procedure ([`Self::balances`]), searched depth first with an explicit
+    /// stack; `true` once the search would need more than [`SETTLE_WALKS`]
+    /// simulations (`walks` counts them across searches), since it then
+    /// cannot rule any out.
+    fn balances_somehow<'s>(
+        instructions: &[Instruction],
+        code: &[u8],
+        resolve: &dyn Fn(&Instruction, Option<&PrSource>) -> Option<CallSignature<'s>>,
+        settled: HashMap<Arity, u16>,
+        walks: &mut usize,
+    ) -> bool {
+        let mut pending = vec![settled];
+        while let Some(settled) = pending.pop() {
+            if *walks >= SETTLE_WALKS {
+                return true;
+            }
+            *walks = walks.saturating_add(1);
+            let walk = Self::walk(instructions, code, resolve, &settled);
+            if !walk.balances(instructions) {
+                continue;
+            }
+            let Some((arity, depth)) = walk.open_count() else {
+                return true;
+            };
+            // More counts than the walks left to try them: none is ruled
+            // out.
+            let room = SETTLE_WALKS
+                .saturating_sub(*walks)
+                .saturating_sub(pending.len());
+            let Ok(depth) = u16::try_from(depth) else {
+                return true;
+            };
+            if usize::from(depth) >= room {
+                return true;
+            }
+            pending.extend((0..=depth).map(|slots| {
+                let mut next = settled.clone();
+                next.insert(arity, slots);
+                next
+            }));
+        }
+        false
+    }
+
+    /// Whether nothing the simulation reached breaks the balance a compiled
+    /// procedure keeps: no pop without a value of its width, no two paths
+    /// meeting with other values, and no statement start or exit with a
+    /// value on the stack. A path cut at an unknown count says nothing past
+    /// the cut.
+    fn balances(&self, instructions: &[Instruction]) -> bool {
+        self.merge_conflicts.is_empty()
+            && instructions
+                .iter()
+                .zip(&self.instructions)
+                .all(|(insn, record)| match record {
+                    InstructionStack::Cut {
+                        reason: Cut::Pop(_),
+                        ..
+                    } => false,
+                    InstructionStack::Reached { entry, .. } => {
+                        (!insn.is_bos() || entry.statement_values().is_empty())
+                            && (!matches!(insn.info.semantics, OpcodeSemantics::Return)
+                                || (entry.eval.is_empty() && entry.x87 == 0))
+                    }
+                    InstructionStack::Cut { .. } | InstructionStack::Unreached => true,
+                })
+    }
+
+    /// Simulates the procedure's paths once, popping `settled` slots where
+    /// an instruction's count is unknown ([`Pop::Unknown`]) and the map
+    /// holds what the count belongs to ([`Arity::of`]).
+    fn walk<'s>(
+        instructions: &[Instruction],
+        code: &[u8],
+        resolve: &dyn Fn(&Instruction, Option<&PrSource>) -> Option<CallSignature<'s>>,
+        settled: &HashMap<Arity, u16>,
+    ) -> Self {
+        let mut inferred_arities = Vec::new();
         let at: HashMap<u16, usize> = instructions
             .iter()
             .enumerate()
@@ -305,7 +494,18 @@ impl ProcedureStack {
             }
             seen.insert(key, state.clone());
             let call = resolve(insn, pr.as_ref());
-            let effect = insn.stack_effect(call.as_ref());
+            let mut effect = insn.stack_effect(call.as_ref());
+            if effect.popped.contains(&Pop::Unknown)
+                && let Some(&slots) =
+                    settled.get(&Arity::of(index, call.as_ref().map(|call| &call.callee)))
+            {
+                for pop in &mut effect.popped {
+                    if *pop == Pop::Unknown {
+                        *pop = Pop::Slots(slots);
+                    }
+                }
+                inferred_arities.push(index);
+            }
             let pr_before = pr;
             let pr = effect.pr.or(pr);
             let next_fpu_pops = instructions
@@ -378,11 +578,14 @@ impl ProcedureStack {
         shared_gosub_code.sort_unstable();
         pr_conflicts.sort_unstable();
         pr_conflicts.dedup();
+        inferred_arities.sort_unstable();
+        inferred_arities.dedup();
         Self {
             instructions: result,
             merge_conflicts,
             pr_conflicts,
             shared_gosub_code,
+            inferred_arities,
         }
     }
 
@@ -574,6 +777,79 @@ mod tests {
             "{stack:?}"
         );
         assert!(!stack.is_complete());
+    }
+
+    #[test]
+    fn test_an_unknown_count_is_settled_by_the_exit() {
+        // LitI4 1; LitI4 2; VCallHresult (no signature); ExitProc: only
+        // two slots popped leave the exit with an empty stack.
+        let (_, stack) = simulate(&[
+            0xF5, 0x01, 0x00, 0x00, 0x00, 0xF5, 0x02, 0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x0C,
+            0x00, 0x14,
+        ]);
+        assert!(stack.is_complete(), "{stack:?}");
+        assert_eq!(stack.inferred_arities, vec![2]);
+        let InstructionStack::Reached { effect, .. } = &stack.instructions[2] else {
+            panic!("{:?}", stack.instructions[2]);
+        };
+        assert_eq!(
+            effect.popped,
+            vec![StackValue::Eval(1), StackValue::Eval(1)]
+        );
+    }
+
+    #[test]
+    fn test_two_counts_that_balance_stay_cut() {
+        // LitI4 1; VCallHresult; VCallHresult; ExitProc: the first call
+        // popping the value balances the exit as well as the second one
+        // popping it, so neither count is settled.
+        let (_, stack) = simulate(&[
+            0xF5, 0x01, 0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x0C, 0x00, 0x0D, 0x00, 0x00, 0x10,
+            0x00, 0x14,
+        ]);
+        assert!(stack.inferred_arities.is_empty(), "{stack:?}");
+        assert!(matches!(
+            stack.instructions[1],
+            InstructionStack::Cut {
+                reason: Cut::UnknownCallee(None),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_calls_of_one_member_share_their_count() {
+        // LitI4 1; VCallHresult; LitI4 2; VCallHresult; ExitProc. Popped one
+        // count per call, (1, 1) and (0, 2) both balance; calls of one
+        // member of an interface pop the same count, and only 1 does. The
+        // control: calls of two members stay cut.
+        let code = [
+            0xF5, 0x01, 0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x0C, 0x00, 0xF5, 0x02, 0x00, 0x00,
+            0x00, 0x0D, 0x00, 0x00, 0x0C, 0x00, 0x14,
+        ];
+        let instructions: Vec<Instruction> = InstructionIterator::new(&code, code.len() as u16)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let member = |vtable_offset: u16| CallSignature {
+            callee: Callee::External {
+                iid: Guid { bytes: [0x11; 16] },
+                vtable_offset,
+            },
+            arg_slots: None,
+            arg_widths: None,
+            signature: None,
+            float_result: Some(false),
+        };
+        let one = ProcedureStack::simulate(&instructions, &code, &|insn, _| {
+            (insn.info.mnemonic == "VCallHresult").then(|| member(0x0C))
+        });
+        assert!(one.is_complete(), "{one:?}");
+        assert_eq!(one.inferred_arities, vec![1, 3]);
+        let two = ProcedureStack::simulate(&instructions, &code, &|insn, _| {
+            (insn.info.mnemonic == "VCallHresult").then(|| member(0x0C + insn.offset))
+        });
+        assert!(two.inferred_arities.is_empty(), "{two:?}");
+        assert!(!two.is_complete());
     }
 
     #[test]

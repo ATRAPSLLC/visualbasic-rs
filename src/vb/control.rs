@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// A COM GUID (CLSID/IID) as stored in PE data - 16 bytes, little-endian.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Guid {
     /// Raw 16-byte GUID in binary form.
     pub bytes: [u8; 16],
