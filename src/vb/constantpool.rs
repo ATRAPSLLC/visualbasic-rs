@@ -47,7 +47,7 @@ use crate::{
     error::Error,
     util::read_u32_le,
     vb::{
-        bstr::BStr,
+        bstr::{BStr, BStrChars},
         control::Guid,
         external::{CallApiStub, resolve_api_stub},
         object::ObjectInfo,
@@ -315,16 +315,10 @@ impl<'a> ConstantPool<'a> {
     /// are one: an even length prefix under 64 KiB, then the characters and
     /// the null terminator.
     fn bstr(&self, va: u32) -> Option<BStr<'a>> {
-        let byte_len = read_u32_le(self.map.slice_from_va(va.wrapping_sub(4), 4).ok()?, 0).ok()?;
-        if byte_len >= 0x10000 || byte_len % 2 != 0 {
-            return None;
-        }
-        let len = usize::try_from(byte_len).ok()?;
-        let data = self.map.slice_from_va(va, len.checked_add(2)?).ok()?;
-        if data.get(len..len.checked_add(2)?) != Some(&[0, 0]) {
-            return None;
-        }
-        Some(BStr::new(va, byte_len, data.get(..len)?))
+        let offset = self.map.va_to_offset(va).ok()?;
+        let chars = BStrChars::at(self.map.file(), offset)?;
+        let data = chars.as_bytes();
+        Some(BStr::new(va, u32::try_from(data.len()).ok()?, data))
     }
 }
 

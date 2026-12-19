@@ -29,11 +29,11 @@ use visualbasic::{
     VbProject,
     pcode::{
         calltarget::{CallResolver, CallSignature, SlotInterfaces},
-        decoder::Instruction,
+        decoder::{Instruction, InstructionIterator},
         operand::Operand,
         semantics::OpcodeSemantics,
         stackeffect::{Pop, PrSource},
-        stacksim::{Cut, InstructionStack, ProcedureStack},
+        stacksim::{Cut, InstructionStack, ProcedureStack, StackValue},
     },
     project::MethodEntry,
 };
@@ -364,4 +364,30 @@ fn coverage_census() {
         "the fixtures cover {} opcodes",
         counts.len()
     );
+}
+
+/// **`PopTmpLdAd8` pops one 2-slot value (Currency/Date/Double) and pushes
+/// the frame temporary's 1-slot address**, in both its primary (`0x30`) and
+/// Lead2 (`0xFD 0xC5`) encodings.
+#[test]
+fn pop_tmp_ld_ad8_pops_two_slot_value() {
+    for code in [
+        // LitCy 0; PopTmpLdAd8 [ebp-0x20]; ExitProc
+        [0xF6, 0, 0, 0, 0, 0, 0, 0, 0, 0x30, 0xE0, 0xFF, 0x14].as_slice(),
+        // LitCy 0; Lead2 PopTmpLdAd8 [ebp-0x20]; ExitProc
+        [0xF6, 0, 0, 0, 0, 0, 0, 0, 0, 0xFD, 0xC5, 0xE0, 0xFF, 0x14].as_slice(),
+    ] {
+        let len = u16::try_from(code.len()).unwrap();
+        let instructions: Vec<Instruction> = InstructionIterator::new(code, len)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let stack = ProcedureStack::simulate(&instructions, code, &|_, _| None);
+        assert!(stack.is_complete(), "PopTmpLdAd8 cut: {stack:#?}");
+        match &stack.instructions[2] {
+            InstructionStack::Reached { entry, .. } => {
+                assert_eq!(entry.eval, vec![StackValue::Eval(1)]);
+            }
+            other => panic!("expected ExitProc reached with temp address, got {other:?}"),
+        }
+    }
 }

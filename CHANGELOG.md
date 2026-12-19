@@ -6,6 +6,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-19
+
+A reader holding only the file offset of a BSTR's characters can now read
+them, the stack simulation no longer cuts paths at `PopTmpLdAd8`, and the
+method table of a natively compiled form is no longer read past its end.
+
+### Added
+
+- **`BStrChars`**: the characters of a BSTR read where the file keeps
+  them, without the address they are loaded at. `BStrChars::at` reads the
+  BSTR whose characters start at a file offset, if the bytes there are one
+  (an even length prefix under 64 KiB, then the characters and the null
+  terminator); `as_bytes` and `to_string_lossy` read it.
+  `BStr::chars` gives the characters of a `BStr`.
+
+### Fixed
+
+- **`PopTmpLdAd8` pops one 2-slot value.** Both its encodings (`0x30` and
+  Lead2 `0xFD 0xC5`) declared two 1-slot pops, so a Currency, Date or
+  Double stored to a frame temporary did not match the pop, and the
+  simulation cut the path there. They now pop one 2-slot value and push
+  the temporary's address.
+
+- **A form's method table is read only as far as `ObjectInfo` declares.**
+  On natively compiled forms the public object descriptor's method count
+  can exceed `ObjectInfo::method_count`, and reading the methods by the
+  larger count walked into adjacent structures such as `ControlInfo`. The
+  table is now bounded by `ObjectInfo::method_count`.
+
 ## [0.7.0] - 2026-12-11
 
 A call on an interface whose type library the host does not hold pops a
@@ -819,7 +848,8 @@ Affects `vbobject.rs`, `pcodemethod.rs`, `methodlink.rs`,
 
 Initial public release.
 
-[Unreleased]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.4.0...v0.5.0

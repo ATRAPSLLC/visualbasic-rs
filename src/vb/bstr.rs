@@ -30,6 +30,8 @@
 
 use std::fmt;
 
+use crate::util::read_u32_le;
+
 /// View of a COM BSTR in the PE image.
 ///
 /// Borrows the UTF-16LE string data from the file buffer. The length
@@ -123,6 +125,55 @@ impl<'a> BStr<'a> {
         self.byte_length == 0
     }
 
+    /// The characters of the string.
+    #[inline]
+    pub fn chars(&self) -> BStrChars<'a> {
+        BStrChars { data: self.data }
+    }
+
+    /// Decodes the UTF-16LE data into a Rust `String`.
+    ///
+    /// Invalid UTF-16 surrogates are replaced with U+FFFD.
+    pub fn to_string_lossy(&self) -> String {
+        self.chars().to_string_lossy()
+    }
+}
+
+/// The characters of a BSTR, read where the file keeps them: the UTF-16LE
+/// data its length prefix declares, without the address it is loaded at.
+///
+/// What a reader holding only the file offset of a BSTR's characters reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BStrChars<'a> {
+    /// Raw UTF-16LE string bytes (without length prefix or null terminator).
+    data: &'a [u8],
+}
+
+impl<'a> BStrChars<'a> {
+    /// Reads the BSTR whose characters start at `offset` in `file`, if the
+    /// bytes there are one: an even length prefix under 64 KiB in the four
+    /// bytes before, then the characters and the null terminator.
+    pub fn at(file: &'a [u8], offset: usize) -> Option<Self> {
+        let byte_len = read_u32_le(file, offset.checked_sub(4)?).ok()?;
+        if byte_len >= 0x10000 || byte_len % 2 != 0 {
+            return None;
+        }
+        let len = usize::try_from(byte_len).ok()?;
+        let end = offset.checked_add(len)?;
+        if file.get(end..end.checked_add(2)?) != Some(&[0, 0]) {
+            return None;
+        }
+        Some(Self {
+            data: file.get(offset..end)?,
+        })
+    }
+
+    /// Raw UTF-16LE string bytes (without length prefix or null terminator).
+    #[inline]
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Decodes the UTF-16LE data into a Rust `String`.
     ///
     /// Invalid UTF-16 surrogates are replaced with U+FFFD.
@@ -180,6 +231,21 @@ mod tests {
         assert!(!bstr.is_empty());
         assert_eq!(bstr.total_binary_size(), 16); // 4 + 10 + 2
         assert_eq!(bstr.to_string_lossy(), "Hello");
+    }
+
+    #[test]
+    fn the_characters_read_at_their_offset_are_the_bstrs() {
+        // Padding, then "Hi" as a BSTR: its length prefix, the characters
+        // and the terminator.
+        let file: &[u8] = &[0xAA, 4, 0, 0, 0, 0x48, 0x00, 0x69, 0x00, 0, 0];
+        let chars = BStrChars::at(file, 5).unwrap();
+        assert_eq!(chars.to_string_lossy(), "Hi");
+        assert_eq!(chars, BStr::new(0x0040_1004, 4, chars.as_bytes()).chars());
+        // No terminator, an odd length, no room for the prefix: no BSTR.
+        assert_eq!(BStrChars::at(&file[..10], 5), None);
+        let odd: &[u8] = &[3, 0, 0, 0, 0x48, 0x00, 0x69, 0, 0];
+        assert_eq!(BStrChars::at(odd, 4), None);
+        assert_eq!(BStrChars::at(file, 3), None);
     }
 
     #[test]

@@ -142,7 +142,7 @@ table,opcode,size,mnemonic,operand_format,pops,pushes,fpu_pops,fpu_push,stack,po
 0,0x2D,3,AryUnlock,%a,0,0,0,0,,,,,stack,0x66104D00,0x66108E58,Unlocks the SAFEARRAY recorded at frame %a and clears the slot
 0,0x2E,3,AryLock,%a,1,1,0,0,,1,,,stack,0x66104CD2,0x66108E2A,Locks the SAFEARRAY on top of the stack (left there) and records it at frame %a
 0,0x2F,3,FFree1Str,%a,0,0,0,0,,,,,stack,0x661061AF,0x6610A2B0,Free BSTR at [EBP+sext(op)]; SysFreeString + set to NULL
-0,0x30,3,PopTmpLdAd8,%a,2,1,0,0,,1 1,,st:f(%a):8+ad:f(%a),stack,0x6610BFDD,0x6611016A,Pops the value into the frame temp %a (8) and pushes the temp's address
+0,0x30,3,PopTmpLdAd8,%a,2,1,0,0,,2,,st:f(%a):8+ad:f(%a),stack,0x6610BFDD,0x6611016A,Pops the value into the frame temp %a (8) and pushes the temp's address
 0,0x31,3,FStStr,%a,1,0,0,0,,1,,x:bstr_move:f(%a),store_frame,0x66105F45,0x6610A057,"Stores the popped String at [ebp+%a], freeing the old one (the string moves)"
 0,0x32,-1,FFreeStr,%F,0,0,0,0,,,,,stack,0x661061D8,0x6610A2D9,Frees the frame slots listed in the payload (i16 offsets); no stack effect
 0,0x33,3,LdFixedStr,%2,1,1,0,0,,1,,x:bstr_from_fixed:pop,stack,0x6610B24F,0x6610F3AB,Pops a fixed-length string's address; pushes it as a String (descriptor in pool %c)
@@ -1059,7 +1059,7 @@ table,opcode,size,mnemonic,operand_format,pops,pushes,fpu_pops,fpu_push,stack,po
 3,0xC2,3,PopTmpLdAd1,%a,1,1,0,0,,1,,st:f(%a):1+ad:f(%a),stack,0x6610BFC5,0x66110152,Pops the value into the frame temp %a (1) and pushes the temp's address
 3,0xC3,3,PopTmpLdAd2,%a,1,1,0,0,,1,,st:f(%a):2+ad:f(%a),stack,0x66106546,0x6610A62B,Pops the value into the frame temp %a (2) and pushes the temp's address
 3,0xC4,3,PopTmpLdAdStr,%a,1,1,0,0,,1,,st:f(%a):4+ad:f(%a),stack,0x6610655F,0x6610A644,Pops the value into the frame temp %a (String) and pushes the temp's address
-3,0xC5,3,PopTmpLdAd8,%a,2,1,0,0,,1 1,,st:f(%a):8+ad:f(%a),stack,0x6610BFDD,0x6611016A,Pops the value into the frame temp %a (8) and pushes the temp's address
+3,0xC5,3,PopTmpLdAd8,%a,2,1,0,0,,2,,st:f(%a):8+ad:f(%a),stack,0x6610BFDD,0x6611016A,Pops the value into the frame temp %a (8) and pushes the temp's address
 3,0xC6,3,PopTmpLdAdVar,%a,4,1,0,0,,4,,st:f(%a):16+ad:f(%a),stack,0x6610BFF7,0x66110184,Pops the value into the frame temp %a (Variant) and pushes the temp's address
 3,0xC7,3,PopTmpLdAdStr,%a,1,1,0,0,,1,,st:f(%a):4+ad:f(%a),stack,0x6610655F,0x6610A644,Pops the value into the frame temp %a (String) and pushes the temp's address
 3,0xC8,3,PopTmpLdAdFPR4,%a,0,1,1,0,,f,,stfp:f(%a):4+ad:f(%a),stack,0x6610C017,0x661101A4,Pops the value into the frame temp %a (Single (x87)) and pushes the temp's address

@@ -655,7 +655,13 @@ impl<'a, 'p: 'a> VbObject<'a, 'p> {
         let object_info_va = self.descriptor.object_info_va()?;
         let total = if self.has_method_table()? {
             let available = map.slice_from_va(methods_va, 0).map_or(0, <[u8]>::len) / 4;
-            self.method_count()?
+            // `ObjectInfo::methods_va` holds exactly `ObjectInfo::method_count`
+            // dwords. On natively compiled forms `PublicObjectDescriptor::method_count`
+            // can exceed `ObjectInfo::method_count`, and reading past the
+            // ObjectInfo table would walk into adjacent structures such as
+            // `ControlInfo`.
+            self.info
+                .method_count()?
                 .min(u16::try_from(available).unwrap_or(u16::MAX))
         } else {
             0
