@@ -6,6 +6,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-27
+
+The stack simulation now rules out counts no compiled procedure can have,
+so every procedure of `vtable` settles without its type library, and the
+signatures of ten MSVBVM60 exports are corrected.
+
+### Fixed
+
+- **A settled count must keep more of the balance VB6 keeps.** Settling a
+  count nobody states used to accept any count that let the procedure
+  balance, and `vtable`'s `IRaw` calls stayed open from `GetVariant` on,
+  where two counts did. `ProcedureStack::simulate` now also rules out a
+  count where
+  - a hidden-return vtable call (Lead4 `0xFF 0x2B` `VCallFPR8` and
+    `0xFF 0x2C` `ThisVCallHidden`) pops less than its hidden return
+    pointer, or pushes a value;
+  - a primary `VCallFPR8` (`0x0E`) that pushes nothing, a `Sub` called
+    as a statement, leaves values on the evaluation stack;
+  - a call after a popping frame store (`FSt*`, not `NoPop`) pops values
+    the store left beneath it, before anything on the straight-line path
+    reads the stored slot.
+
+  Every procedure of `vtable` now settles without `Raw.tlb`, and its 17
+  `IRaw` calls pop the slots `Raw.odl` declares (`GetCurrency` and
+  `GetVariant` their hidden return pointer, `Put` 4, `Combine` 5,
+  `Checked` 2).
+
+- **Ten MSVBVM60 export signatures match the 6.00.9848 code.**
+  `__vbaI2ForNextCheck` and `__vbaI4ForNextCheck` take the current, end
+  and step values; `__vbaForEachAry` takes 5 arguments and
+  `__vbaForEachVar` 6; `__vbaFileCloseAll` and `EbLibraryUnload` take
+  none (`EbLibraryUnload` returns nothing); `EbGetErrorInfo` takes the
+  HRESULT before the record pointer; `__vbaPrintObj` is `cdecl` with
+  variable arguments; and `rtcGetSetting` and `rtcDeleteSetting` take
+  their VARIANT arguments inline, 4 dwords each.
+
 ## [0.7.1] - 2026-12-19
 
 A reader holding only the file offset of a BSTR's characters can now read
@@ -848,7 +884,8 @@ Affects `vbobject.rs`, `pcodemethod.rs`, `methodlink.rs`,
 
 Initial public release.
 
-[Unreleased]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ATRAPSLLC/visualbasic-rs/compare/v0.5.0...v0.6.0

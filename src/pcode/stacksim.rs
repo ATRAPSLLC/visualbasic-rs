@@ -38,12 +38,14 @@
 //! statement (`LargeBos`) starts with no value on the stack, and every exit
 //! leaves both stacks empty (`tests/stack.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     pcode::{
         calltarget::{CallSignature, Callee},
         decoder::Instruction,
+        opcode::DispatchTable,
+        operand::Operand,
         semantics::OpcodeSemantics,
         stackeffect::{Pop, PrSource, Push, StackEffect},
     },
@@ -302,11 +304,12 @@ impl ProcedureStack {
         resolve: &dyn Fn(&Instruction, Option<&PrSource>) -> Option<CallSignature<'s>>,
     ) -> Self {
         let first = Self::walk(instructions, code, resolve, &HashMap::new());
+        let jump_targets = collect_jump_targets(instructions, code);
         let mut walks = 0_usize;
         let mut settled: HashMap<Arity, u16> = HashMap::new();
         let mut walk = first;
         loop {
-            let Some((arity, depth)) = walk.open_count() else {
+            let Some((arity, min_slots, depth)) = walk.open_count(instructions) else {
                 return walk;
             };
             // A settled count is a `Pop::Slots` run, at most `u16::MAX`
@@ -314,12 +317,15 @@ impl ProcedureStack {
             let Ok(depth) = u16::try_from(depth) else {
                 return walk;
             };
+            if min_slots > depth {
+                return walk;
+            }
             // The counts with a way to balance the rest of the procedure. A
             // count whose search runs out of walks may have one.
-            let mut viable = (0..=depth).filter(|&slots| {
+            let mut viable = (min_slots..=depth).filter(|&slots| {
                 let mut next = settled.clone();
                 next.insert(arity, slots);
-                Self::balances_somehow(instructions, code, resolve, next, &mut walks)
+                Self::balances_somehow(instructions, code, &jump_targets, resolve, next, &mut walks)
             });
             let (Some(slots), None) = (viable.next(), viable.next()) else {
                 return walk;
@@ -330,9 +336,9 @@ impl ProcedureStack {
     }
 
     /// The first instruction a path is cut at for a count nobody states:
-    /// what its count belongs to, and the slots the statement's values fill
-    /// there, the most it can pop.
-    fn open_count(&self) -> Option<(Arity, u32)> {
+    /// what its count belongs to, the least it must pop, and the slots the
+    /// statement's values fill there, the most it can pop.
+    fn open_count(&self, instructions: &[Instruction]) -> Option<(Arity, u16, u32)> {
         self.instructions
             .iter()
             .enumerate()
@@ -341,7 +347,17 @@ impl ProcedureStack {
                     entry,
                     reason: Cut::UnknownCallee(callee),
                     ..
-                } => Some((Arity::of(index, callee.as_ref()), entry.statement_slots())),
+                } => {
+                    let min_slots = instructions
+                        .get(index)
+                        .filter(|insn| is_hidden_return_vcall(insn))
+                        .map_or(0, |_| 1);
+                    Some((
+                        Arity::of(index, callee.as_ref()),
+                        min_slots,
+                        entry.statement_slots(),
+                    ))
+                }
                 _ => None,
             })
     }
@@ -354,6 +370,7 @@ impl ProcedureStack {
     fn balances_somehow<'s>(
         instructions: &[Instruction],
         code: &[u8],
+        jump_targets: &HashSet<usize>,
         resolve: &dyn Fn(&Instruction, Option<&PrSource>) -> Option<CallSignature<'s>>,
         settled: HashMap<Arity, u16>,
         walks: &mut usize,
@@ -365,10 +382,10 @@ impl ProcedureStack {
             }
             *walks = walks.saturating_add(1);
             let walk = Self::walk(instructions, code, resolve, &settled);
-            if !walk.balances(instructions) {
+            if !walk.balances(instructions, code, jump_targets) {
                 continue;
             }
-            let Some((arity, depth)) = walk.open_count() else {
+            let Some((arity, min_slots, depth)) = walk.open_count(instructions) else {
                 return true;
             };
             // More counts than the walks left to try them: none is ruled
@@ -379,10 +396,13 @@ impl ProcedureStack {
             let Ok(depth) = u16::try_from(depth) else {
                 return true;
             };
-            if usize::from(depth) >= room {
+            if min_slots > depth {
+                continue;
+            }
+            if usize::from(depth.saturating_sub(min_slots)) >= room {
                 return true;
             }
-            pending.extend((0..=depth).map(|slots| {
+            pending.extend((min_slots..=depth).map(|slots| {
                 let mut next = settled.clone();
                 next.insert(arity, slots);
                 next
@@ -393,10 +413,18 @@ impl ProcedureStack {
 
     /// Whether nothing the simulation reached breaks the balance a compiled
     /// procedure keeps: no pop without a value of its width, no two paths
-    /// meeting with other values, and no statement start or exit with a
-    /// value on the stack. A path cut at an unknown count says nothing past
-    /// the cut.
-    fn balances(&self, instructions: &[Instruction]) -> bool {
+    /// meeting with other values, no statement start or exit with a value on
+    /// the stack, hidden-return vtable calls pop at least their hidden return
+    /// pointer, void primary `VCallFPR8` statements leave the evaluation stack
+    /// empty, and a call after a non-`NoPop` frame store never pops values
+    /// below the store before the stored slot is referenced. A path cut at an
+    /// unknown count says nothing past the cut.
+    fn balances(
+        &self,
+        instructions: &[Instruction],
+        code: &[u8],
+        jump_targets: &HashSet<usize>,
+    ) -> bool {
         self.merge_conflicts.is_empty()
             && instructions
                 .iter()
@@ -406,13 +434,90 @@ impl ProcedureStack {
                         reason: Cut::Pop(_),
                         ..
                     } => false,
-                    InstructionStack::Reached { entry, .. } => {
-                        (!insn.is_bos() || entry.statement_values().is_empty())
+                    InstructionStack::Reached { entry, effect, .. } => {
+                        let popped_slots: u32 = effect.popped.iter().map(StackValue::slots).sum();
+                        let pushed_slots: u32 = effect.pushed.as_ref().map_or(0, StackValue::slots);
+                        let after_eval = entry
+                            .statement_slots()
+                            .saturating_sub(popped_slots)
+                            .saturating_add(pushed_slots);
+                        let hidden_ok = !is_hidden_return_vcall(insn)
+                            || (popped_slots >= 1 && effect.pushed.is_none());
+                        let void_vcall_ok = !(is_primary_vcall_fpr8(insn)
+                            && effect.pushed.is_none())
+                            || after_eval == 0;
+                        hidden_ok
+                            && void_vcall_ok
+                            && (!insn.is_bos() || entry.statement_values().is_empty())
                             && (!matches!(insn.info.semantics, OpcodeSemantics::Return)
                                 || (entry.eval.is_empty() && entry.x87 == 0))
                     }
                     InstructionStack::Cut { .. } | InstructionStack::Unreached => true,
                 })
+            && self.spill_order_holds(instructions, code, jump_targets)
+    }
+
+    /// Verifies VB6's nested expression-evaluation invariant across frame
+    /// spills: when a non-`NoPop` frame store (`FSt* slot`) leaves values on
+    /// the evaluation stack underneath it, no call on the straight-line path
+    /// before `slot` is referenced may pop those underlying values.
+    fn spill_order_holds(
+        &self,
+        instructions: &[Instruction],
+        code: &[u8],
+        jump_targets: &HashSet<usize>,
+    ) -> bool {
+        for (index, (insn, record)) in instructions.iter().zip(&self.instructions).enumerate() {
+            let Some(slot) = popping_frame_store_slot(insn) else {
+                continue;
+            };
+            let InstructionStack::Reached { entry, effect, .. } = record else {
+                continue;
+            };
+            let popped_slots: u32 = effect.popped.iter().map(StackValue::slots).sum();
+            let pushed_slots: u32 = effect.pushed.as_ref().map_or(0, StackValue::slots);
+            let protected = entry
+                .statement_slots()
+                .saturating_sub(popped_slots)
+                .saturating_add(pushed_slots);
+            if protected == 0 {
+                continue;
+            }
+            let mut floor = protected;
+            for (next_index, next) in instructions
+                .iter()
+                .enumerate()
+                .skip(index.saturating_add(1))
+            {
+                if jump_targets.contains(&next_index) {
+                    break;
+                }
+                if next.is_bos()
+                    || next.info.is_terminator()
+                    || next.jump_targets(code).next().is_some()
+                    || references_frame_slot(next, slot)
+                {
+                    break;
+                }
+                let Some(InstructionStack::Reached {
+                    entry: next_entry,
+                    effect: next_effect,
+                    ..
+                }) = self.instructions.get(next_index)
+                else {
+                    break;
+                };
+                let next_popped: u32 = next_effect.popped.iter().map(StackValue::slots).sum();
+                let after_pop = next_entry.statement_slots().saturating_sub(next_popped);
+                if after_pop < floor {
+                    if matches!(next.info.semantics, OpcodeSemantics::Call { .. }) {
+                        return false;
+                    }
+                    floor = after_pop;
+                }
+            }
+        }
+        true
     }
 
     /// Simulates the procedure's paths once, popping `settled` slots where
@@ -698,6 +803,60 @@ impl ProcedureStack {
     }
 }
 
+/// Returns `true` for the Lead4 hidden-return vtable call opcodes (`0xFF 0x2B`
+/// `VCallFPR8` and `0xFF 0x2C` `ThisVCallHidden`), which pass a hidden
+/// return-value pointer on the evaluation stack and never return on the x87
+/// stack.
+fn is_hidden_return_vcall(insn: &Instruction) -> bool {
+    insn.info.table == DispatchTable::Lead4 && matches!(insn.info.index, 0x2B | 0x2C)
+}
+
+/// Returns `true` for the primary `VCallFPR8` opcode (`0x0E`), which VB6 emits
+/// for float-returning vtable functions and for void `Sub` vtable statements.
+fn is_primary_vcall_fpr8(insn: &Instruction) -> bool {
+    insn.info.table == DispatchTable::Primary && insn.info.index == 0x0E
+}
+
+/// Returns the destination frame slot of a popping frame store (`FSt*`,
+/// excluding `NoPop` variants).
+fn popping_frame_store_slot(insn: &Instruction) -> Option<i16> {
+    let mnemonic = insn.info.mnemonic;
+    if !mnemonic.starts_with("FSt") || mnemonic.contains("NoPop") {
+        return None;
+    }
+    match insn.operands[0] {
+        Some(Operand::StackVar(slot)) => Some(slot),
+        _ => None,
+    }
+}
+
+/// Returns `true` if any operand of `insn` names frame `slot`.
+fn references_frame_slot(insn: &Instruction, slot: i16) -> bool {
+    insn.operands
+        .iter()
+        .flatten()
+        .any(|operand| matches!(operand, Operand::StackVar(other) if *other == slot))
+}
+
+/// Collects the instruction indices targeted by any branch or `On Error`
+/// handler in `instructions`.
+fn collect_jump_targets(instructions: &[Instruction], code: &[u8]) -> HashSet<usize> {
+    let at: HashMap<u16, usize> = instructions
+        .iter()
+        .enumerate()
+        .map(|(index, insn)| (insn.offset, index))
+        .collect();
+    let mut targets = HashSet::new();
+    for insn in instructions {
+        for offset in insn.jump_targets(code) {
+            if let Some(&target) = at.get(&offset) {
+                targets.insert(target);
+            }
+        }
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,6 +1009,88 @@ mod tests {
         });
         assert!(two.inferred_arities.is_empty(), "{two:?}");
         assert!(!two.is_complete());
+    }
+
+    #[test]
+    fn test_hidden_return_vcall_pops_at_least_one_slot() {
+        // FLdRfVar var_88; Lead4 VCallFPR8 (0xFF 0x2B, hidden return ptr);
+        // VCallAd (0x0F, 0 args); FStR4 var_8C; ExitProc
+        // Without the hidden-return minimum of 1 slot, (0, 1) and (1, 0) both
+        // balance; with it, only (1, 0) is valid.
+        let code = [
+            0x04, 0x78, 0xFF, // FLdRfVar -0x88
+            0xFF, 0x2B, 0x30, 0x00, // Lead4 VCallFPR8 +0x30
+            0x0F, 0x34, 0x00, // VCallAd +0x34
+            0x71, 0x74, 0xFF, // FStR4 -0x8C
+            0x14, // ExitProc
+        ];
+        let (_, stack) = simulate(&code);
+        assert!(stack.is_complete(), "{stack:?}");
+        assert_eq!(stack.inferred_arities, vec![1, 2]);
+        let InstructionStack::Reached { effect: first, .. } = &stack.instructions[1] else {
+            panic!("{:?}", stack.instructions[1]);
+        };
+        assert_eq!(first.popped, vec![StackValue::Eval(1)]);
+        let InstructionStack::Reached { effect: second, .. } = &stack.instructions[2] else {
+            panic!("{:?}", stack.instructions[2]);
+        };
+        assert!(second.popped.is_empty());
+    }
+
+    #[test]
+    fn test_void_primary_vcall_fpr8_clears_statement_stack() {
+        // LitI4 1; Primary VCallFPR8 (0x0E, void Sub); LitI4 2; VCallAd; FStR4; ExitProc
+        // Because primary 0x0E pushes neither eval nor x87, it is a void Sub
+        // statement and must consume the entire statement stack (1 slot),
+        // leaving VCallAd with only its own 1-slot argument.
+        let code = [
+            0xF5, 0x01, 0x00, 0x00, 0x00, // LitI4 1
+            0x0E, 0x3C, 0x00, // Primary VCallFPR8 +0x3C
+            0xF5, 0x02, 0x00, 0x00, 0x00, // LitI4 2
+            0x0F, 0x40, 0x00, // VCallAd +0x40
+            0x71, 0x74, 0xFF, // FStR4 -0x8C
+            0x14, // ExitProc
+        ];
+        let (_, stack) = simulate(&code);
+        assert!(stack.is_complete(), "{stack:?}");
+        assert_eq!(stack.inferred_arities, vec![1, 3]);
+        let InstructionStack::Reached { effect: first, .. } = &stack.instructions[1] else {
+            panic!("{:?}", stack.instructions[1]);
+        };
+        assert_eq!(first.popped, vec![StackValue::Eval(1)]);
+        let InstructionStack::Reached { effect: second, .. } = &stack.instructions[3] else {
+            panic!("{:?}", stack.instructions[3]);
+        };
+        assert_eq!(second.popped, vec![StackValue::Eval(1)]);
+    }
+
+    #[test]
+    fn test_spill_store_protects_earlier_values_from_unrelated_call() {
+        // LitI4 1; VCallAd; FStR4 var_88; LitI4 2; VCallHresult; ILdRf var_88; FStR4 var_8C; ExitProc
+        // Because var_88 is not referenced before VCallHresult, VCallHresult
+        // cannot pop LitI4 1 from before FStR4 var_88, uniquely settling both
+        // calls to 1 slot each.
+        let code = [
+            0xF5, 0x01, 0x00, 0x00, 0x00, // LitI4 1
+            0x0F, 0x40, 0x00, // VCallAd +0x40
+            0x71, 0x78, 0xFF, // FStR4 -0x88
+            0xF5, 0x02, 0x00, 0x00, 0x00, // LitI4 2
+            0x0D, 0x00, 0x00, 0x44, 0x00, // VCallHresult +0x44
+            0x6C, 0x78, 0xFF, // ILdRf -0x88
+            0x71, 0x74, 0xFF, // FStR4 -0x8C
+            0x14, // ExitProc
+        ];
+        let (_, stack) = simulate(&code);
+        assert!(stack.is_complete(), "{stack:?}");
+        assert_eq!(stack.inferred_arities, vec![1, 4]);
+        let InstructionStack::Reached { effect: first, .. } = &stack.instructions[1] else {
+            panic!("{:?}", stack.instructions[1]);
+        };
+        assert_eq!(first.popped, vec![StackValue::Eval(1)]);
+        let InstructionStack::Reached { effect: second, .. } = &stack.instructions[4] else {
+            panic!("{:?}", stack.instructions[4]);
+        };
+        assert_eq!(second.popped, vec![StackValue::Eval(1)]);
     }
 
     #[test]
