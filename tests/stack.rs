@@ -391,3 +391,60 @@ fn pop_tmp_ld_ad8_pops_two_slot_value() {
         }
     }
 }
+
+/// **Every procedure in `vtable.exe` settles completely without `Raw.tlb`,
+/// inferring the exact COM argument slot count for all 17 `IRaw` vtable calls.**
+#[test]
+fn vtable_procedures_settle_without_typelib() {
+    let mut saw_vtable = false;
+    each_procedure(|label, instructions, code, resolve| {
+        if !label.starts_with("vtable ") {
+            return;
+        }
+        let stack = ProcedureStack::simulate(instructions, code, resolve);
+        assert!(stack.is_complete(), "{label} did not settle: {stack:#?}");
+        if label == "vtable Program#13" {
+            saw_vtable = true;
+            // Ground-truth popped slot counts for every IRaw vtable call in
+            // Program.Vtable (compiled against Raw.odl):
+            //   GetByte(0), GetShort(0), GetLong(0), GetSingle(0), GetDouble(0),
+            //   GetDate(0), GetCurrency(1 hidden ptr), GetString(0), GetBool(0),
+            //   GetVariant(1 hidden ptr), GetUnknown(0), GetSelf(0),
+            //   Put(1+2+1=4), Combine(1+1+1+2=5), Checked(1+1=2),
+            //   GetSelf(0), GetDouble(0).
+            let expected_slots: &[(u16, u32)] = &[
+                (0x000a, 0),
+                (0x0013, 0),
+                (0x001b, 0),
+                (0x0026, 0),
+                (0x002f, 0),
+                (0x0038, 0),
+                (0x0050, 1),
+                (0x0063, 0),
+                (0x006c, 0),
+                (0x0082, 1),
+                (0x0090, 0),
+                (0x00a2, 0),
+                (0x00bc, 4),
+                (0x00dc, 5),
+                (0x00ed, 2),
+                (0x0105, 0),
+                (0x010e, 0),
+            ];
+            let actual: Vec<(u16, u32)> = instructions
+                .iter()
+                .zip(&stack.instructions)
+                .filter(|(insn, _)| insn.info.mnemonic.starts_with("VCall"))
+                .map(|(insn, rec)| {
+                    let InstructionStack::Reached { effect, .. } = rec else {
+                        panic!("VCall at {:04x} not reached: {rec:?}", insn.offset);
+                    };
+                    let slots: u32 = effect.popped.iter().map(StackValue::slots).sum();
+                    (insn.offset, slots)
+                })
+                .collect();
+            assert_eq!(actual, expected_slots);
+        }
+    });
+    assert!(saw_vtable, "vtable Program#13 fixture was not simulated");
+}

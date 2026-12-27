@@ -133,7 +133,7 @@ __vbaDateVar,209,stdcall,double,0,0,VariantPtr pvar,convert,variant→date; call
 __vbaI2Abs,133,fastcall,int16,0,0,int16 value,convert,Negates if negative; overflow -> error 6
 __vbaI2Cy,259,stdcall,int16,0,0,int64 cyValue,convert,fild qword; fdiv 10000.0; call __vbaFpI2; retn 8
 __vbaI2ErrVar,260,stdcall,int16,0,0,VariantPtr pVar,convert,Dispatches via vtype jump table; entry thunk loads ECX=vtable; jmps to shared dispatcher
-__vbaI2ForNextCheck,261,stdcall,int32,0,0,,convert,export exists at ordinal 35; integer For/Next boundary check for Int16
+__vbaI2ForNextCheck,261,stdcall,int32,0,0,int16 current;int16 end;int16 step,convert,0x6610ecf2; retn 0xc; integer For/Next boundary check for Int16
 __vbaI2I4,134,fastcall,int16,0,0,int32 val,convert,ecx=val; int32→int16 with overflow check; raises error 6
 __vbaI2Sgn,135,fastcall,int32,0,0,int16 value,convert,Branchless: returns -1/0/1; bare retn
 __vbaI2Str,262,stdcall,int16,0,0,Bstr pStr,convert,Calls VarI2FromStr; retn 4
@@ -141,7 +141,7 @@ __vbaI2Var,263,stdcall,int16,0,0,VariantPtr pvar,convert,variant→int16; dispat
 __vbaI4Abs,136,fastcall,int32,0,0,int32 val,convert,ecx=val; absolute value; raises error 6 if INT_MIN
 __vbaI4Cy,264,stdcall,int32,0,0,int64 cyValue,convert,fild qword; fdiv 10000.0; call __vbaFpI4; retn 8
 __vbaI4ErrVar,267,stdcall,int32,0,0,VariantPtr pvar,convert,error variant→int32; shared dispatch body
-__vbaI4ForNextCheck,270,stdcall,int32,0,0,,convert,export exists at ordinal 172; integer For/Next boundary check for Int32
+__vbaI4ForNextCheck,270,stdcall,int32,0,0,int32 current;int32 end;int32 step,convert,0x6610ed1a; retn 0xc; integer For/Next boundary check for Int32
 __vbaI4Sgn,137,fastcall,int32,0,0,int32 value,convert,Branchless: returns -1/0/1; bare retn
 __vbaI4Str,272,stdcall,int32,0,0,Bstr pStr,convert,Calls VarI4FromStr; retn 4
 __vbaI4Var,273,stdcall,int32,0,0,VariantPtr pvar,convert,variant→int32; shared dispatch body with I2Var
@@ -311,11 +311,11 @@ __vbaUbound,445,stdcall,int32,0,0,SafeArrayPtr pArray;uint16 dimension,array,val
 __vbaExitEachAry,219,stdcall,void,0,0,SafeArrayPtr ppsa,foreach,0x6611197d; retn 0x4; calls SafeArrayUnlock and clears pointer
 __vbaExitEachColl,221,stdcall,void,0,0,VoidPtr ppEnum,foreach,0x6611199f; retn 0x4; Release()s the enumerator and clears pointer
 __vbaExitEachVar,222,stdcall,void,0,0,VoidPtr ppEnum;SafeArrayPtr ppsa;VoidPtr ppColl,foreach,0x6611195d; retn 0xc; dispatches to __vbaExitEachAry or __vbaExitEachColl based on ppsa
-__vbaForEachAry,238,stdcall,int32,0,0,IUnknownPtr pCollection;VariantPtr pVar;VoidPtr ppDisp,foreach,0x6610c6a8; retn 0xc; calls __vbaForEachCollVar internally; extracts IDispatch from VARIANT
+__vbaForEachAry,238,stdcall,int32,0,0,uint16 vt;SafeArrayPtrPtr ppsa;Int32Ptr pIndex;VariantPtr pVar;SafeArrayPtr pSrcSA,foreach,0x6610d4ed; retn 0x14; locks SAFEARRAY and delegates to __vbaNextEachAry
 __vbaForEachCollAd,239,stdcall,int32,0,0,VoidPtr ppEnum;VoidPtr ppObj;IUnknownPtr pCollection,foreach,wraps ForEachCollVar; extracts IDispatch*
 __vbaForEachCollObj,240,stdcall,int32,0,0,uint32 vtType;VoidPtr ppObj;VoidPtr ppEnum;IUnknownPtr pCollection,foreach,calls ForEachCollAd; QI for target interface
 __vbaForEachCollVar,241,stdcall,int32,0,0,VoidPtr ppEnum;VariantPtr pVar;IUnknownPtr pCollection,foreach,obtains IEnumVARIANT via _NewEnum; calls Next
-__vbaForEachVar,242,stdcall,int32,0,0,IUnknownPtr pCollection;VariantPtr pVar;VoidPtr ppEnum,foreach,0x6610c6fa; retn 0xc; creates IEnumVARIANT; calls __vbaNextEachCollVar
+__vbaForEachVar,242,stdcall,int32,0,0,SafeArrayPtrPtr ppsa;Int32Ptr pIndex;Int32Ptr pVtOut;VoidPtr ppEnum;VariantPtr pVar;VariantPtr pCollection,foreach,0x6610d56e; retn 0x18; dispatches to __vbaForEachCollVar (VT_DISPATCH) or __vbaForEachAry (VT_ARRAY)
 __vbaNextEachAry,342,stdcall,int32,0,0,uint16 vt;SafeArrayPtr ppsa;Int32Ptr pIndex;VariantPtr pVar,foreach,0x66111672; retn 0x10; iterates SAFEARRAY element by type; returns -1 if more or 0 if done
 __vbaNextEachCollAd,343,stdcall,int32,0,0,VoidPtr pEnum;VoidPtr ppObj,foreach,wraps NextEachCollVar; extracts IDispatch
 __vbaNextEachCollObj,344,stdcall,int32,0,0,uint32 vtType;VoidPtr pEnum;VoidPtr ppObj,foreach,wraps NextEachCollAd; QI result for target type
@@ -377,7 +377,7 @@ __vbaStopExe,395,stdcall,void,0,1,,error,Displays 'Stop statement encountered' m
 # === FILE I/O ===
 #
 __vbaFileClose,229,stdcall,void,0,0,int16 nFileNum,file,if 0=no-op; otherwise delegates to internal close
-__vbaFileCloseAll,233,stdcall,void,0,0,int16 fileNum,file,0x660f3c8e; retn 0x4; shares implementation with __vbaFileLock/FileClose path; fileNum=0 closes all
+__vbaFileCloseAll,233,stdcall,void,0,0,,file,0x66043ff2; retn 0x0; closes all open VB6 file handles
 __vbaFileLock,234,stdcall,void,0,0,int32 nLockType;int32 nRecStart;int32 nRecEnd;int16 nFileNum,file,nLockType bits: 0x4=lock 0x2=unlock
 __vbaFileOpen,235,stdcall,void,0,0,int32 nMode;int16 nRecLen;int16 nFileNum;VoidPtr szFilename,file,nMode bitfield: 0-7=access 8-11=share 12-15=open mode
 __vbaFileSeek,236,stdcall,void,0,0,int32 recordNum;int16 fileNum,file,0x660f33b0; retn 0x8; validates file/record num; sets seek position in file channel structure
@@ -389,7 +389,7 @@ __vbaGetOwner3,251,stdcall,void,0,0,int16 fileNum;int32 recordNum;VoidPtr pOwner
 __vbaGetOwner4,252,stdcall,void,0,0,int16 fileNum;int32 recordNum;VoidPtr pOwner;int32 dataLen,file,0x660f3538; retn 0x10; Get# with owner object; 4 params
 __vbaInputFile,281,cdecl,void,1,0,VoidPtr pTypeDescArray;int16 fileNum,file,0x660eace1; var-args; reads typed values from file per type descriptor array
 __vbaPrintFile,355,cdecl,void,0,0,VoidPtr pVar;int16 nFileNum;int16 nPrintKind,file,validates file mode; calls internal print formatter
-__vbaPrintObj,356,stdcall,void,0,0,int16 fileNum,file,export exists at ordinal 255; likely alias for __vbaPrintFile at 0x6600b6ca
+__vbaPrintObj,356,cdecl,void,1,0,VoidPtr pObj,file,0x66043cbc; cdecl varargs (retn 0x0); prints items to an object
 __vbaPut3,357,stdcall,void,0,0,int16 fileNum;int32 recordNum;VoidPtr pData,file,0x66056727; retn 0xc; file Put# with 3 params
 __vbaPut4,358,stdcall,void,0,0,int16 fileNum;int32 recordNum;VoidPtr pData;int32 dataLen,file,0x660f351b; retn 0x10; file Put# with 4 params
 __vbaPutFxStr3,359,stdcall,void,0,0,int16 fileNum;int32 recordNum;BstrPtr pStr,file,0x660f3573; retn 0xc; Put# for fixed-length string; 3 params
@@ -525,11 +525,11 @@ BASIC_DISPINTERFACE_GetTypeInfo,421,stdcall,int32,0,0,VoidPtr pThis;uint32 iTInf
 CreateIExprSrvObj,2000,stdcall,VoidPtr,0,0,VoidPtr pProject;uint16 wType;uint16 wSubType,internal,Creates expression server COM object; allocates 0x18c bytes; returns IUnknown*; retn 0xc
 EbCreateContext,274,stdcall,int32,0,0,VoidPtr ppContext,internal,Allocates 0x1c-byte context; zeroes it; returns ptr via *ppContext; retn 0x4
 EbDestroyContext,275,stdcall,int32,0,0,VoidPtr pContext,internal,Destroys execution context; retn 0x4
-EbGetErrorInfo,284,stdcall,int32,0,0,VoidPtr ppErrorInfo,internal,Returns error information pointer; retn 0x4
+EbGetErrorInfo,284,stdcall,int32,0,0,int32 hr;VoidPtr ppErrorInfo,internal,0x660e308f; retn 0x8; populates error information record for HRESULT
 EbGetHandleOfExecutingProject,232,stdcall,int32,0,0,VoidPtr ppHandle,internal,Reads TLS -> execution context -> project handle; retn 0x4
 EbIsProjectOnStack,298,stdcall,int32,0,0,VoidPtr pProject,internal,Checks TLS for project presence on call stack; retn 0x4
 EbLibraryLoad,268,stdcall,int32,0,0,VoidPtr pCallback,internal,Stores callback ptr to global 0x66119380; retn 0x4
-EbLibraryUnload,269,stdcall,int32,0,0,VoidPtr pCallback,internal,Library unload callback registration; retn 0x4
+EbLibraryUnload,269,stdcall,void,0,0,,internal,0x66057b8c; retn 0x0; no-op library unload export
 EbLoadRunTime,271,stdcall,int32,0,0,VoidPtr pTlsState;VoidPtr pProjectData,internal,Massive function: loads ObjectTable; sets up ExecProj; iterates objects; resolves vtables; ebp-based; retn 0x8
 EbResetProject,231,stdcall,int32,0,0,VoidPtr pProject,internal,Resets project state; retn 0x4
 EbResetProjectNormal,265,stdcall,int32,0,0,VoidPtr pProject,internal,Normal project reset; retn 0x4
@@ -591,7 +591,7 @@ rtcDateDiff,662,stdcall,void,0,0,VariantPtr result;Bstr interval;VariantPtr date
 rtcDateFromVar,641,stdcall,double,0,0,VariantPtr var,misc,retn 0x4; CDate(); wraps __vbaDateVar; returns DATE double via FPU
 rtcDatePart,663,stdcall,void,0,0,VariantPtr result;Bstr interval;VariantPtr date;int16 firstDayOfWeek;int16 firstWeekOfYear,misc,retn 0x14; DatePart(); extracts year/month/day/etc.
 rtcDDB,673,stdcall,double,0,0,double cost;double salvage;double life;double period;VariantPtr factor,misc,retn 0x24; double-declining-balance depreciation; returns via FPU
-rtcDeleteSetting,691,stdcall,void,0,0,Bstr appName;VariantPtr section;VariantPtr key,misc,retn 0x24; DeleteSetting; registry HKCU\Software\VB and VBA...; large stack frame with variant args
+rtcDeleteSetting,691,stdcall,void,0,0,Bstr appName;uint32 sectionVt;uint32 sectionPad;uint32 sectionLo;uint32 sectionHi;uint32 keyVt;uint32 keyPad;uint32 keyLo;uint32 keyHi,misc,0x660fc596; retn 0x24; DeleteSetting; two inline 16-byte VARIANT arguments after BSTR appName
 rtcDoEvents,598,stdcall,int32,0,0,,misc,VB6 DoEvents; processes message queue
 rtcEndOfFile,571,stdcall,int16,0,0,int16 fileNum,misc,retn 0x4; EOF(); checks file position vs length
 rtcEnvironBstr,667,stdcall,Bstr,0,0,VariantPtr envString,misc,retn 0x4; Environ$(); GetEnvironmentVariableA
@@ -619,7 +619,7 @@ rtcGetMonthOfYear,545,stdcall,void,0,0,VariantPtr pResult;VariantPtr pDate,misc,
 rtcGetObject,626,stdcall,void,0,0,VariantPtr pResult;VariantPtr pathname;VariantPtr className,misc,retn 0xc; uses MkParseDisplayName/GetActiveObject/CoCreateInstance
 rtcGetPresentDate,546,stdcall,void,0,0,VariantPtr pResult,misc,retn 0x4; gets current date+time via GetLocalTime; returns VT_DATE VARIANT
 rtcGetSecondOfMinute,547,stdcall,void,0,0,VariantPtr pResult;VariantPtr pDate,misc,retn 0x8; extracts second field; returns VT_I2 VARIANT
-rtcGetSetting,689,stdcall,Bstr,0,0,Bstr appName;Bstr section;Bstr key;VariantPtr bytes),misc,retn 0x1c; registry read from HKCU; last param is inline VARIANT (7 dwords total)
+rtcGetSetting,689,stdcall,Bstr,0,0,Bstr appName;Bstr section;Bstr key;uint32 defaultVt;uint32 defaultPad;uint32 defaultLo;uint32 defaultHi,misc,0x660fc327; retn 0x1c; registry read from HKCU; last param is inline 16-byte VARIANT (7 dwords total)
 rtcGetTimeBstr,611,cdecl,Bstr,0,0,,misc,retn; formats current time as HH:MM:SS BSTR
 rtcGetTimer,535,cdecl,float,0,0,,misc,retn; returns seconds since midnight as Single via FPU (GetLocalTime)
 rtcGetTimeValue,541,stdcall,void,0,0,VariantPtr pResult;Bstr timeStr,misc,retn 0x8; calls VarDateFromStr with time flags; returns VT_DATE VARIANT
